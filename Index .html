@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Weblatro</title>
+</head>
+<body style="background:#374244;color:#fff;font:20px sans-serif;padding:20px">
+<p id="msg">Loading Weblatro...</p>
+<template id="add-css"><style>
+.ad-overlay{position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.75);display:flex;align-items:center;justify-content:center;font-family:var(--font);color:#fff;font-size:20px}
+.ad-card{background:#374244;border:3px solid #D8D8D8;border-radius:10px;padding:18px 28px;display:flex;flex-direction:column;gap:9px;text-align:center;min-width:320px;max-width:560px;max-height:92vh;overflow:auto}
+.ad-card h2,.ad-card p{margin:2px}
+.ad-card button,.ad-card input:not([type=checkbox]),.ad-card select,#ad-options button{font-family:var(--font);font-size:20px;padding:8px;border-radius:6px;border:0}
+.ad-card .ad-blue{background:var(--blue);color:#fff}.ad-card .ad-red{background:var(--red);color:#fff}
+.ad-card td{text-align:left;padding:2px 8px;font-size:17px}
+#ad-options button{margin:3px}
+.ad-suit{background:var(--orange);color:#fff;border:0;border-radius:3px;height:30px;margin-left:4px}
+#ad-corner{position:fixed;right:10px;bottom:10px;z-index:99999;display:flex;gap:6px}
+#ad-corner button{font-size:20px;width:40px;height:40px;border-radius:8px;border:0;background:#374244;color:#fff}
+#ad-rotate{display:none}
+.ad-portrait #ad-rotate{display:block;position:fixed;left:25%;right:25%;top:12px;z-index:100001;background:#fda200;color:#fff;font-size:30px;text-align:center;padding:12px;border-radius:10px;font-family:var(--font)}
+.ad-focus{outline:4px solid #fff !important;outline-offset:2px}
+.joker.ad-tip .tooltiptext{visibility:visible;opacity:1}
+.ad-readable .card[data-ad]:not([faceDown="true"])::after{content:attr(data-ad);position:absolute;left:1px;top:1px;background:#fff;color:#222;font-size:22px;line-height:22px;padding:0 2px;border-radius:3px;text-shadow:none;pointer-events:none}
+.ad-readable .card[data-suit="h"]::after,.ad-readable .card[data-suit="d"]::after{color:#d0261c !important}
+@media (pointer:coarse){
+ .card,.joker{touch-action:none}
+ .card,.joker,button{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+}
+.ad-contrast .card[data-suit="d"]:not([faceDown="true"]){filter:hue-rotate(205deg) saturate(1.4)}
+.ad-contrast .card[data-suit="c"]:not([faceDown="true"]){filter:sepia(1) hue-rotate(65deg) saturate(2.6)}
+</style></template>
+<script type="text/plain" id="add-js">
+/* ==== Adições (funções do balatro-gba / balatro-web que o Weblatro não tinha) ==== */
+(function () {
+const $id = i => document.getElementById(i);
+const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }, del(k) { try { localStorage.removeItem(k); } catch (e) {} } };
+const SAVE = 'weblatro-run';
+const R = RULEBOOK;
+
+/* ---------- Seed, juros, estatísticas ---------- */
+const run = { active: false, seed: '', rng: 0, best: 0, shop: {}, beaten: [], won: false, sort: 'rank' };
+function seededRandom() {
+  let t = run.rng = (run.rng + 0x6D2B79F5) | 0;
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+const hashSeed = s => [...s].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619), 2166136261) | 0;
+const newSeed = () => Array.from({ length: 6 }, () => '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'[Math.floor(Math.random() * 36)]).join('');
+
+const baseBuild = R.buildBlind;
+R.buildBlind = function (level, ante) {
+  const blind = baseBuild.call(this, level, ante);
+  if (run.active && level === 2) {
+    let pool = this.blinds.boss.filter(b => !run.beaten.includes(b.name));
+    if (!pool.length) { run.beaten = []; pool = this.blinds.boss; }
+    if (!pool.includes(blind)) {
+      const b = pool[Math.floor(Math.random() * pool.length)];
+      b.tag = blind.tag; b.minimum = blind.minimum / blind.scaling * b.scaling;
+      return b;
+    }
+  }
+  return blind;
+};
+const baseWin = winBlind;
+winBlind = function () {
+  const interest = Math.max(0, Math.min(5, Math.floor(game.player.money / 5)));
+  const reward = game.blind.payout + game.blind.hands;
+  if (game.level === 2) run.beaten.push(game.blind.name);
+  baseWin();
+  game.player.money += interest;
+  if (interest) $('#popoverText money').before(`Interest ($1 per $5, max $5) <right>$${interest}</right><br>`).text(`${reward + interest} dollars awarded.`);
+};
+const baseCalc = calculateScore;
+calculateScore = async function (h, animated) { const s = await baseCalc(h, animated); if (s > run.best) run.best = s; return s; };
+const baseNext = nextBlind;
+nextBlind = function () {
+  baseNext();
+  if (game.ante === 8 && !run.won) { run.won = true; endScreen(true); }
+};
+
+/* ---------- Ordenar por naipe ---------- */
+const baseSort = sortHand;
+sortHand = function (instant = false) {
+  if (run.sort !== 'suit') return baseSort(instant);
+  const o = { s: 0, h: 1, c: 2, d: 3 };
+  lowerhand.sort((a, b) => o[a.suit] - o[b.suit] || (b.rank === 1 ? 14 : b.rank) - (a.rank === 1 ? 14 : a.rank));
+  lowerhand.render({ immediate: instant });
+};
+
+/* ---------- Salvar / continuar ---------- */
+const fillUp = fillShopUpperDeck, fillLow = fillShopLowerDeck;
+fillShopUpperDeck = function () { run.shop.upper = { rng: run.rng, owned: game.player.jokers.map(j => j.name), reroll: rerollIncrease }; fillUp(); };
+fillShopLowerDeck = function () { run.shop.lower = { rng: run.rng, max: game.player.bottomShelfMax }; fillLow(); };
+const soldList = sel => [...document.querySelectorAll(sel + ' > button')].map((b, i) => b.disabled ? i : -1).filter(i => i >= 0);
+const PF = ['initialHands', 'initialDiscards', '_handSize', 'tempHandSize', 'timesSkipped', 'glassCardsBroken', 'planetsUsed', 'tarotsUsed', 'money', 'topShelfMax', 'bottomShelfMax', 'timesPokerHandPlayed', 'jokersMaximum'];
+const phase = () => game.blind.inPlay ? 'play' : ($('#ante-box').is(':visible') ? 'select' : 'shop');
+
+function snapshot() {
+  const all = cards.all;
+  const idx = list => Array.from(list).map(c => all.indexOf(c)).filter(i => i >= 0);
+  const p = {}; PF.forEach(k => p[k] = game.player[k]);
+  return {
+    v: 1, run: { seed: run.seed, rng: run.rng, best: run.best, shop: run.shop, beaten: run.beaten, won: run.won, sort: run.sort },
+    phase: phase(), round: game.round, ante: game.ante, level: game.level, player: p,
+    jokers: game.player.jokers.map(j => Object.assign({}, j, { hooks: undefined })),
+    tags: game.player.tags.map(t => t.name),
+    hands: R.basePokerHands,
+    blinds: game.anteBlinds.map(b => ({ name: b.name, minimum: b.minimum, tag: b.tag && b.tag.name })),
+    blind: { score: game.blind.currentScore, hands: game.blind.hands, discards: game.blind.discards },
+    cards: all.map(c => [c.suit, c.rank, c.enhancement, c.seal, c.edition, c.chipBonus, c.permanentRetriggers]),
+    deck: idx(deck), hand: idx(lowerhand).concat(idx(upperhand)),
+    sold: { u: soldList('#upper-shelf'), l: soldList('#lower-shelf') }
+  };
+}
+function save() {
+  if (!run.active || !game.alive || countingScore) return;
+  if (document.querySelector('dialog[open]')) return;
+  if (game.blind.inPlay && (game.blind.currentScore >= game.blind.minimum || lowerhand.length + upperhand.length === 0)) return;
+  store.set(SAVE, JSON.stringify(snapshot()));
+}
+const readSave = () => { try { const s = JSON.parse(store.get(SAVE)); return s && s.v === 1 ? s : null; } catch (e) { return null; } };
+const findTag = n => Object.values(R.tags).find(t => t.name === n);
+const findBlind = n => [R.blinds.small, R.blinds.big, ...R.blinds.boss].find(b => b.name === n);
+
+function reviveJoker(data) {
+  const key = Object.keys(R.jokers).find(k => R.jokers[k].name === data.name);
+  if (!key) return null;
+  const base = R.jokers[key];
+  const j = JSON.parse(JSON.stringify(base));
+  (base.hooks || []).forEach(h => j[h.in] = base[h.in]);
+  const d = Object.assign({}, data); delete d.hooks;
+  return Object.assign(j, d);
+}
+function restore(s) {
+  Object.assign(run, s.run, { active: true });
+  Math.random = seededRandom;
+  Object.assign(game, { round: s.round, ante: s.ante, level: s.level });
+  Object.assign(game.player, s.player);
+  Object.entries(s.hands).forEach(([n, h]) => { Object.assign(R.basePokerHands[n] || {}, h); });
+  game.player.tags = s.tags.map(findTag).filter(Boolean);
+
+  Array.from(cards.all).forEach(c => { if (c.container) c.container.removeCard(c); c.container = null; c.el.remove(); });
+  cards.all.length = 0;
+  s.cards.forEach(([suit, rank, enh, seal, edition, bonus, retr]) => {
+    const c = new cards.Card(suit, rank, '#card-table');
+    Object.assign(c, { enhancement: enh, seal, edition, chipBonus: bonus, permanentRetriggers: retr });
+    c.el.click(ev => { const h = c.container && c.container._click; if (h) h.func.call(h.context || window, c, ev); });
+    c.showCard();
+    cards.all.push(c);
+  });
+  s.deck.forEach(i => deck.addCard(cards.all[i]));
+  s.hand.forEach(i => lowerhand.addCard(cards.all[i]));
+  deck.render({ immediate: true });
+
+  game.player.jokers = [];
+  $('#jokers').empty();
+  s.jokers.map(reviveJoker).filter(Boolean).forEach(j => { game.player.addJokerElement(j); game.player.jokers.push(j); });
+
+  s.blinds.forEach((b, i) => {
+    const blind = findBlind(b.name);
+    blind.minimum = b.minimum; blind.tag = findTag(b.tag) || blind.tag;
+    game.anteBlinds[i] = blind;
+    $(`#blind-${i} h3 m`).text(b.minimum);
+    $(`#blind-${i} [skip]`).text(`Skip for ${blind.tag.name}`).prop('title', blind.tag.description);
+    if (i === 2) $('#blind-2 h2').text(blind.name);
+  });
+  selectBlind();
+  Object.assign(game.blind, { currentScore: s.blind.score, hands: s.blind.hands, discards: s.blind.discards });
+  updateBlindSelection();
+
+  const current = run.rng;
+  if (s.phase !== 'select' && run.shop.upper && run.shop.lower) {
+    const owned = game.player.jokers;
+    game.player.jokers = run.shop.upper.owned.map(name => ({ name }));
+    run.rng = run.shop.upper.rng; rerollIncrease = run.shop.upper.reroll; fillUp();
+    game.player.jokers = owned;
+    run.rng = run.shop.lower.rng; fillLow();
+    run.rng = current;
+    [['#upper-shelf', s.sold.u], ['#lower-shelf', s.sold.l]].forEach(([sel, list]) => list.forEach(i => {
+      const b = document.querySelectorAll(sel + ' > button')[i];
+      if (b) { b.innerHTML = 'SOLD OUT!'; b.disabled = true; b.classList.remove('Polychrome', 'Foil', 'Negative', 'Holographic'); }
+    }));
+  }
+  if (s.phase === 'select') return;
+
+  $('#blind-selection').css({ bottom: '-50vh' });
+  $('#ante-box').hide(); $('#game-box').show(); $('#controls').show();
+  if (s.phase === 'play') {
+    $('#store-box').hide(); $('#card-table').show(); $('#discard').show();
+    $('#blindName').text(game.blind.name); splitElement('#blindName');
+    $(':root').css({ '--dyn-ui-blind': game.blind.color || '#FE5F55', '--dyn-ui-blind-dark': game.blind.color ? pSBC(-0.5, game.blind.color) : '#ec1d0e' });
+    game.inShop = false;
+    deck.deal(Math.max(0, game.player.handSize - lowerhand.length), [lowerhand], 100, () => {
+      game.blind.inPlay = true; sortHand(); cards.all.forEach(doesntViolateBlind);
+    });
+    lowerhand.render({ immediate: true });
+  } else {
+    showShop();
+    $('#store-box').css({ opacity: 1 });
+    $('#play').text('Next');
+  }
+}
+
+/* ---------- Nova partida ---------- */
+function startRun(seed) {
+  const order = { h: 0, s: 1, d: 2, c: 3 };
+  const canon = (a, b) => a.rank - b.rank || order[a.suit] - order[b.suit];
+  cards.all.sort(canon); deck.sort(canon);
+  Object.assign(run, { active: true, seed: (seed || newSeed()).toUpperCase(), best: 0, shop: {}, beaten: [], won: false });
+  run.rng = hashSeed(run.seed);
+  Math.random = seededRandom;
+  game.blind.hands = game.player.initialHands; game.blind.discards = game.player.initialDiscards;
+  setupBlindSelection();
+}
+const AUTO = 'weblatro-auto';
+function reloadWith(seed) {
+  run.active = false; store.del(SAVE);
+  if (seed !== undefined) store.set(AUTO, JSON.stringify([seed]));
+  location.reload();
+}
+const toMenu = () => { save(); run.active = false; location.reload(); };
+
+/* ---------- Telas ---------- */
+const el = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const btn = (text, fn, cls) => el('button', { type: 'button', textContent: text, onclick: fn, className: cls || '' });
+function overlay(id) { const old = $id(id); if (old) old.remove(); const o = el('div', { id, className: 'ad-overlay' }); document.body.append(o); return o; }
+
+function mainMenu() {
+  const o = overlay('ad-menu'), s = readSave();
+  const seed = el('input', { placeholder: 'Seed (optional)', maxLength: 6, autocapitalize: 'characters' });
+  seed.onkeydown = e => e.stopPropagation();
+  const card = el('div', { className: 'ad-card' }, el('h2', { textContent: 'Weblatro' }));
+  if (s) card.append(btn('Continue', () => { o.remove(); restore(s); }, 'ad-blue'));
+  card.append(seed,
+    btn('Play', () => { store.del(SAVE); o.remove(); startRun(seed.value.trim()); }, 'ad-red'),
+    btn('Options', () => $id('settingsWindow').showPopover()),
+    btn('Controls', help));
+  o.append(card);
+}
+function endScreen(win) {
+  const o = overlay('ad-end');
+  const played = Object.entries(game.player.timesPokerHandPlayed).sort((a, b) => b[1] - a[1])[0];
+  const card = el('div', { className: 'ad-card' },
+    el('h2', { textContent: win ? 'YOU WIN!' : 'GAME OVER' }),
+    el('p', { textContent: `Best hand: ${run.best.toLocaleString()}` }),
+    el('p', { textContent: `Most played: ${played && played[1] ? `${played[0]} (${played[1]})` : '-'}` }),
+    el('p', { textContent: `Seed: ${run.seed}` }));
+  const reuse = el('input', { type: 'checkbox' });
+  card.append(el('label', {}, reuse, ' Reuse seed'),
+    btn('New run', () => reloadWith(reuse.checked ? run.seed : ''), 'ad-red'),
+    btn('Main menu', () => reloadWith()));
+  if (win) card.append(btn('Keep playing', () => o.remove(), 'ad-blue'));
+  o.append(card);
+}
+function help() {
+  const o = overlay('ad-help');
+  const rows = [['Click / tap', 'Select cards, buttons, jokers'], ['Drag', 'Move cards and jokers'], ['Hold (touch)', 'Read a Joker description'], ['1-9', 'Select card'], ['Enter / A', 'Play hand'], ['D / S', 'Discard'], ['K', 'Sort'], ['Backspace', 'Deselect first card'], ['Esc / Z', 'Deselect all'], ['Left / Right', 'Move jokers'], ['F / H', 'Fullscreen / this card'], ['Gamepad', 'D-pad move, A select, B deselect, LB play, RB discard']];
+  o.append(el('div', { className: 'ad-card' }, el('h2', { textContent: 'Controls' }),
+    el('table', {}, ...rows.map(r => el('tr', {}, el('td', {}, el('b', { textContent: r[0] })), el('td', { textContent: r[1] })))),
+    btn('Close', () => o.remove())));
+}
+const deselectAll = () => { Array.from(upperhand).forEach(c => transferCard(c, upperhand, lowerhand)); };
+const fullscreen = () => { const d = document.documentElement; if (document.fullscreenElement) document.exitFullscreen(); else if (d.requestFullscreen) d.requestFullscreen().catch(() => {}); };
+
+/* ---------- Opções: contraste, leitura, volumes, backup ---------- */
+const vol = { sfx: Number(store.get('ad-sfx') ?? 100), music: Number(store.get('ad-music') ?? 0) };
+const basePlay = HTMLMediaElement.prototype.play;
+HTMLMediaElement.prototype.play = function () { this.volume = vol.sfx / 100; const p = basePlay.call(this); if (p) p.catch(() => {}); return p; };
+let actx, gain, timer, step = 0;
+function music() {
+  if (!vol.music) { if (gain) gain.gain.value = 0; return; }
+  if (!actx) {
+    const C = window.AudioContext || window.webkitAudioContext; if (!C) return;
+    actx = new C(); gain = actx.createGain(); gain.connect(actx.destination);
+    const lead = [57, 60, 64, 67, 64, 60, 62, 65, 69, 72, 69, 65, 55, 59, 62, 65, 62, 59, 57, 60, 64, 69, 64, 60], bass = [45, 50, 43, 45];
+    const note = (m, len, type, level) => {
+      const o = actx.createOscillator(), g = actx.createGain();
+      o.type = type; o.frequency.value = 440 * Math.pow(2, (m - 69) / 12);
+      g.gain.setValueAtTime(level, actx.currentTime); g.gain.exponentialRampToValueAtTime(0.001, actx.currentTime + len);
+      o.connect(g); g.connect(gain); o.start(); o.stop(actx.currentTime + len);
+    };
+    timer = setInterval(() => {
+      if (actx.state !== 'running' || !vol.music || document.hidden) return;
+      note(lead[step % lead.length], 0.35, 'triangle', 0.12);
+      if (step % 6 === 0) note(bass[(step / 6) % 4], 1.6, 'sine', 0.2);
+      step++;
+    }, 280);
+  }
+  gain.gain.value = vol.music / 100; actx.resume();
+}
+['pointerdown', 'keydown'].forEach(t => document.addEventListener(t, () => { if (vol.music) music(); }, true));
+
+function options() {
+  const box = el('div', { id: 'ad-options' }, el('hr', {}));
+  const check = (label, key, apply) => {
+    const c = el('input', { type: 'checkbox', checked: store.get(key) === '1' });
+    c.onchange = () => { store.set(key, c.checked ? '1' : '0'); apply(c.checked); };
+    apply(c.checked);
+    box.append(el('label', {}, c, ' ' + label), el('br', {}));
+  };
+  check('High contrast cards', 'ad-contrast', on => document.body.classList.toggle('ad-contrast', on));
+  check('More readable cards', 'ad-readable', on => document.body.classList.toggle('ad-readable', on));
+  const slider = (label, key, prop) => {
+    const s = el('input', { type: 'range', min: 0, max: 100, step: 20, value: vol[prop] });
+    s.oninput = () => { vol[prop] = Number(s.value); store.set(key, s.value); if (prop === 'music') music(); };
+    box.append(el('label', {}, label + ' ', s), el('br', {}));
+  };
+  slider('Sound volume', 'ad-sfx', 'sfx');
+  slider('Music volume', 'ad-music', 'music');
+  const file = el('input', { type: 'file', accept: '.json,application/json', hidden: true });
+  file.onchange = async () => {
+    try { const t = await file.files[0].text(); if (JSON.parse(t).v !== 1) throw 0; run.active = false; store.set(SAVE, t); location.reload(); }
+    catch (e) { alert('Invalid save file.'); }
+  };
+  box.append(
+    btn('Save State (backup)', () => {
+      save(); const t = store.get(SAVE); if (!t) return alert('No run to save.');
+      el('a', { href: URL.createObjectURL(new Blob([t], { type: 'application/json' })), download: 'weblatro-save.json' }).click();
+    }),
+    btn('Load State', () => file.click()), file,
+    btn('Start over', () => { if (confirm('Start a new run? The current one will be lost.')) reloadWith(''); }),
+    btn('Main menu', toMenu));
+  $id('settingsWindow').append(box);
+}
+
+/* ---------- Toque: segurar para ler, arrastar para mover ---------- */
+let swallow = false, drag = null, hold = null;
+document.addEventListener('click', e => { if (swallow) { swallow = false; e.stopPropagation(); e.preventDefault(); } }, true);
+const clearTips = () => document.querySelectorAll('.ad-tip').forEach(n => n.classList.remove('ad-tip'));
+document.addEventListener('contextmenu', e => { if (e.target.closest('.card,.joker')) e.preventDefault(); });
+document.addEventListener('pointerdown', e => {
+  swallow = false; clearTips();
+  const j = e.target.closest('.joker'), c = e.target.closest('.card');
+  const card = c && Array.from(lowerhand).find(x => x.el[0] === c);
+  const owned = j && j.parentElement.id === 'jokers';
+  if (j && e.pointerType !== 'mouse') hold = setTimeout(() => { j.classList.add('ad-tip'); swallow = true; drag = null; }, 450);
+  if (card || owned) drag = { node: card ? c : j, card, x: e.clientX, y: e.clientY, moved: false, left: card ? parseFloat(c.style.left) : 0, touch: e.pointerType !== 'mouse' };
+}, true);
+document.addEventListener('pointermove', e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x;
+  if (!drag.moved && Math.hypot(dx, e.clientY - drag.y) < 14) return;
+  drag.moved = true; clearTimeout(hold);
+  if (drag.touch) { if (drag.card) drag.node.style.left = (drag.left + dx) + 'px'; else drag.node.style.translate = dx + 'px 0'; }
+}, true);
+function drop(e) {
+  clearTimeout(hold);
+  const d = drag; drag = null;
+  if (!d || !d.moved) return;
+  swallow = true; setTimeout(() => swallow = false, 50);
+  const list = d.card ? lowerhand : game.player.jokers;
+  const nodeOf = item => d.card ? item.el[0] : $id(item.elementId);
+  const from = list.findIndex(i => nodeOf(i) === d.node);
+  if (from < 0) return;
+  const others = Array.from(list).filter((_, i) => i !== from);
+  const to = others.filter(i => { const r = nodeOf(i).getBoundingClientRect(); return r.left + r.width / 2 < e.clientX; }).length;
+  const [item] = list.splice(from, 1); list.splice(to, 0, item);
+  if (d.card) { d.node.style.top = d.node.style.left = '0px'; lowerhand.render({ immediate: true }); }
+  else game.player.rerenderJokers();
+}
+document.addEventListener('pointerup', drop, true);
+document.addEventListener('pointercancel', () => { clearTimeout(hold); if (drag && drag.moved) { if (drag.card) lowerhand.render({ immediate: true }); else game.player.rerenderJokers(); } drag = null; }, true);
+
+/* ---------- Teclado e controle ---------- */
+document.addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
+  const k = e.key.toLowerCase();
+  if (k === 'f') fullscreen();
+  else if (k === 'h') { const o = $id('ad-help'); if (o) o.remove(); else help(); }
+  else if (k === 's') $('#discard').click();
+  else if (k === 'z' || k === 'escape') { if (!countingScore) deselectAll(); }
+}, false);
+let focus = null, prev = [];
+function targets() {
+  const scope = $id('ad-help') || $id('ad-end') || $id('ad-menu') || document.querySelector('dialog[open]') || document;
+  return [...scope.querySelectorAll('button:not(:disabled),select,input[type=checkbox],.card[insideType="Hand"],#jokers .joker')].filter(n => { const r = n.getBoundingClientRect(); return r.width && r.height && r.top < innerHeight && r.bottom > 0 && getComputedStyle(n).visibility !== 'hidden'; });
+}
+function setFocus(n) { if (focus) focus.classList.remove('ad-focus'); focus = n; if (n) n.classList.add('ad-focus'); }
+function moveFocus(dx, dy) {
+  const list = targets(); if (!list.length) return;
+  if (!list.includes(focus)) return setFocus(list[0]);
+  const mid = n => { const r = n.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+  const [x, y] = mid(focus); let best = null, score = 1e9;
+  list.forEach(n => {
+    const [a, b] = mid(n), along = (a - x) * dx + (b - y) * dy, side = Math.abs((a - x) * dy) + Math.abs((b - y) * dx);
+    if (along > 4 && along + side * 2 < score) { score = along + side * 2; best = n; }
+  });
+  if (best) setFocus(best);
+}
+function pad() {
+  const g = navigator.getGamepads && Array.from(navigator.getGamepads()).find(Boolean);
+  if (g) {
+    const now = g.buttons.map(b => b.pressed);
+    const hit = i => now[i] && !prev[i];
+    if (hit(12)) moveFocus(0, -1); if (hit(13)) moveFocus(0, 1); if (hit(14)) moveFocus(-1, 0); if (hit(15)) moveFocus(1, 0);
+    if (hit(0)) { if (targets().includes(focus)) focus.click(); else moveFocus(1, 0); }
+    if (hit(1)) deselectAll();
+    if (hit(4)) $('#play').click();
+    if (hit(5)) $('#discard').click();
+    prev = now;
+  }
+  requestAnimationFrame(pad);
+}
+
+/* ---------- Celular: mesma tela do PC, em escala ---------- */
+const touch = window.matchMedia && matchMedia('(pointer: coarse)').matches;
+function fit() {
+  if (!touch) return;
+  const long = Math.max(screen.width, screen.height), short = Math.min(screen.width, screen.height);
+  const portrait = matchMedia('(orientation: portrait)').matches;
+  const w = portrait ? 1100 : Math.max(1100, Math.round(820 * long / short));
+  let m = document.querySelector('meta[name=viewport]');
+  m.content = `width=${w}, viewport-fit=cover, user-scalable=yes`;
+  document.documentElement.classList.toggle('ad-portrait', portrait);
+  setTimeout(() => window.dispatchEvent(new Event('resize')), 300);
+}
+
+/* ---------- Início ---------- */
+let suitLen = -1;
+$('#sort').after(btn('Suit', () => { run.sort = 'suit'; sortHand(); }, 'ad-suit'));
+$id('sort').addEventListener('click', () => run.sort = 'rank', true);
+options();
+const corner = el('div', { id: 'ad-corner' }, btn('?', help));
+if (document.documentElement.requestFullscreen) corner.append(btn('\u26F6', fullscreen));
+document.body.append(corner, el('div', { id: 'ad-rotate', textContent: 'Turn your phone sideways for bigger cards \u21BB' }));
+$id('ad-rotate').onclick = function () { this.remove(); };
+let ended = false;
+setInterval(() => {
+  if (!game.alive && !ended && run.active) { ended = true; store.del(SAVE); endScreen(false); }
+  if (run.sort === 'suit' && !countingScore && lowerhand.length !== suitLen) { suitLen = lowerhand.length; sortHand(); }
+  const face = { 1: 'A', 11: 'J', 12: 'Q', 13: 'K' }, sym = { h: '\u2665', s: '\u2660', d: '\u2666', c: '\u2663' };
+  cards.all.forEach(c => { c.el[0].dataset.ad = (face[c.rank] || c.rank) + sym[c.suit]; c.el[0].dataset.suit = c.suit; });
+}, 200);
+setInterval(save, 1000);
+window.addEventListener('pagehide', save);
+document.addEventListener('visibilitychange', () => { if (document.hidden) save(); });
+window.addEventListener('orientationchange', () => setTimeout(fit, 200));
+fit();
+requestAnimationFrame(pad);
+window.addEventListener('load', () => {
+  let auto = null; try { auto = JSON.parse(store.get(AUTO)); } catch (e) {}
+  store.del(AUTO);
+  if (auto) startRun(auto[0]); else mainMenu();
+});
+})();
+</script>
+<script>
+(async function () {
+  const BASE = 'https://tyconxon.github.io/Weblatro/';
+  const get = async p => { const r = await fetch(BASE + p); if (!r.ok) throw new Error(p + ' ' + r.status); return r.text(); };
+  const abs = t => t.replace(/(["'`(=])(?:\.\/)?(?=(?:img|snd)\/)/g, (m, q) => q + BASE);
+  const inline = t => '<script>\n' + t.replace(/<\/script/gi, '<\\/script') + '\n<\/script>';
+  try {
+    let html = abs(await get('main.html'));
+    const names = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map(m => m[1]);
+    const code = {};
+    await Promise.all(names.filter(n => !/^https?:/.test(n)).map(async n => code[n] = abs(await get(n))));
+    const css = document.getElementById('add-css').innerHTML;
+    const add = document.getElementById('add-js').textContent;
+    html = html.replace('<meta charset="UTF-8">', () => '<meta charset="UTF-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<meta name="apple-mobile-web-app-capable" content="yes">')
+      .replace('href="example.css"', () => 'href="' + BASE + 'example.css"')
+      .replace('</head>', () => css + '\n</head>')
+      .replace(/<script src="([^"]+)"><\/script>/g, (m, n) => code[n] === undefined ? m : inline(code[n]) + (n === 'Balatro.js' ? '\n' + inline(add) : ''));
+    document.open(); document.write(html); document.close();
+  } catch (e) {
+    document.getElementById('msg').textContent = 'Could not load the game (internet required): ' + e.message;
+  }
+})();
+</script>
+</body>
+</html>
